@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 from typing import Any
+import uuid
 
 import httpx
 import pytest
@@ -131,11 +132,12 @@ def test_tc_35_21_lender_id_and_recording_consent_disclosure(
 ) -> None:
     """TC-35-21: Opening greeting includes Airtel Money Limited ID & recording consent."""
     client, is_live = _get_client(monkeypatch)
+    session_id = f"sess-tc21-{uuid.uuid4().hex[:8]}"
     try:
         resp = client.post(
             "/api/v1/calls/start",
             json={
-                "sessionId": "sess-tc21-consent",
+                "sessionId": session_id,
                 "flowType": "PRE_DISBURSAL",
                 "externalRef": "APP-TC21",
                 "orderId": "ORD-TC21",
@@ -180,11 +182,12 @@ def test_tc_35_22_dnd_opt_out_enforcement(monkeypatch: pytest.MonkeyPatch) -> No
 def test_tc_35_23_zero_pii_in_logs_and_transcripts(monkeypatch: pytest.MonkeyPatch) -> None:
     """TC-35-23: Zero PII in logs/transcripts & never speaking/accepting PII."""
     client, is_live = _get_client(monkeypatch)
+    session_id = f"sess-tc23-{uuid.uuid4().hex[:8]}"
     try:
         start_resp = client.post(
             "/api/v1/calls/start",
             json={
-                "sessionId": "sess-tc23-pii",
+                "sessionId": session_id,
                 "flowType": "COLLECTION",
                 "externalRef": "LN-TC23",
                 "languageCode": "en-IN",
@@ -194,7 +197,7 @@ def test_tc_35_23_zero_pii_in_logs_and_transcripts(monkeypatch: pytest.MonkeyPat
         assert start_resp.status_code == 200
 
         turn_resp = client.post(
-            "/api/v1/calls/sess-tc23-pii/turn",
+            f"/api/v1/calls/{session_id}/turn",
             json={
                 "utterance": "Here is my PAN ABCDE1234F and card 4111-2222-3333-4444 and OTP 991122"
             },
