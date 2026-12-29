@@ -2,5 +2,5 @@
   <application
     android:name=".LendingApp"
     android:allowBackup="false"
-    android:usesCleartextTraffic="false" />
+    android:usesCleartextTraffic="true" />
 </manifest>
