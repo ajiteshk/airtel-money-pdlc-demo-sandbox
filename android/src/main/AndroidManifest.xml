@@ -1,0 +1,6 @@
+<manifest package="in.airtelmoney.lending">
+  <application
+    android:name=".LendingApp"
+    android:allowBackup="false"
+    android:usesCleartextTraffic="false" />
+</manifest>
