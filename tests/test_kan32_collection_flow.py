@@ -141,12 +141,14 @@ def test_tc_028_12_and_13_already_paid_and_no_input_replay_once() -> None:
 
 
 def test_tc_028_14_and_15_amount_cap_single_mint_and_payment_link_5xx() -> None:
-    from src.voicebot.collection_flow import CollectionOrchestrator
+    from src.voicebot.collection_flow import CollectionOrchestrator, InMemoryRedisLock
 
+    shared_redis = InMemoryRedisLock()
     gw_cap = FakeCollectionGateway(SAMPLE_DUES)
-    orch = CollectionOrchestrator(gw_cap)
+    orch1 = CollectionOrchestrator(gw_cap, redis_lock=shared_redis)
+    orch2 = CollectionOrchestrator(gw_cap, redis_lock=shared_redis)
     # Requesting amount > totalOutstanding caps at totalOutstanding (45000)
-    capped = orch.mint_payment_link_once(
+    capped = orch1.mint_payment_link_once(
         session_id="sess-col-14",
         loan_account_ref="LN-987654",
         requested_amount=50000,
@@ -154,8 +156,8 @@ def test_tc_028_14_and_15_amount_cap_single_mint_and_payment_link_5xx() -> None:
         currency="INR",
     )
     assert gw_cap.payment_link_calls[0]["payload"]["amount"] == 45000
-    # Second call in same session returns cached result without calling gateway again
-    second = orch.mint_payment_link_once(
+    # Second call from a separate orchestrator sharing Redis lock returns cached result without re-minting
+    second = orch2.mint_payment_link_once(
         session_id="sess-col-14",
         loan_account_ref="LN-987654",
         requested_amount=7237,

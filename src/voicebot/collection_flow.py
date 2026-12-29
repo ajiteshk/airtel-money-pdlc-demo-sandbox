@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import re
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Protocol
@@ -10,6 +12,45 @@ from typing import Any, Callable, Protocol
 
 CARE_CONTACTS = "1800 3020 or email wecare@airtelmoney.in"
 ISO_TS_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:[+-]\d{2}:\d{2}|Z)")
+DEFAULT_LOCK_TTL_SEC = 900
+
+
+class RedisSessionLock(Protocol):
+    """Redis-compatible distributed lock & short-lived session cache (call:lock:{sessionId})."""
+
+    def acquire(self, key: str, ttl_sec: int) -> bool: ...
+    def get(self, key: str) -> str | None: ...
+    def set(self, key: str, value: str, ttl_sec: int) -> None: ...
+
+
+class InMemoryRedisLock:
+    """In-memory Redis-compatible double for hermetic local testing."""
+
+    def __init__(self, clock_fn: Callable[[], float] = time.time) -> None:
+        self._clock = clock_fn
+        self._locks: dict[str, float] = {}
+        self._values: dict[str, tuple[str, float]] = {}
+
+    def acquire(self, key: str, ttl_sec: int) -> bool:
+        now = self._clock()
+        exp = self._locks.get(key)
+        if exp is not None and exp > now:
+            return False
+        self._locks[key] = now + ttl_sec
+        return True
+
+    def get(self, key: str) -> str | None:
+        entry = self._values.get(key)
+        if entry is None:
+            return None
+        val, exp = entry
+        if exp <= self._clock():
+            self._values.pop(key, None)
+            return None
+        return val
+
+    def set(self, key: str, value: str, ttl_sec: int) -> None:
+        self._values[key] = (value, self._clock() + ttl_sec)
 
 
 class CollectionGateway(Protocol):
@@ -39,10 +80,11 @@ class CollectionOrchestrator:
         self,
         gateway: CollectionGateway,
         transfer_fn: Callable[[str], None] | None = None,
+        redis_lock: RedisSessionLock | None = None,
     ) -> None:
         self._gateway = gateway
         self._transfer_fn = transfer_fn
-        self._minted_links: dict[str, dict[str, Any]] = {}
+        self._redis_lock: RedisSessionLock = redis_lock or InMemoryRedisLock()
 
     def mint_payment_link_once(
         self,
@@ -52,8 +94,18 @@ class CollectionOrchestrator:
         total_outstanding: float,
         currency: str = "INR",
     ) -> dict[str, Any]:
-        if session_id in self._minted_links:
-            return self._minted_links[session_id]
+        lock_key = f"call:lock:{session_id}:paylink"
+        cache_key = f"call:paylink:{session_id}"
+
+        cached = self._redis_lock.get(cache_key)
+        if cached is not None:
+            return json.loads(cached)
+
+        if not self._redis_lock.acquire(lock_key, ttl_sec=DEFAULT_LOCK_TTL_SEC):
+            cached_after = self._redis_lock.get(cache_key)
+            if cached_after is not None:
+                return json.loads(cached_after)
+            raise RuntimeError(f"Payment link mint already in progress for session {session_id}")
 
         capped_amount = min(float(requested_amount), float(total_outstanding))
         if capped_amount <= 0:
@@ -69,7 +121,7 @@ class CollectionOrchestrator:
             idempotency_key=f"{session_id}:paylink",
             correlation_id=session_id,
         )
-        self._minted_links[session_id] = result
+        self._redis_lock.set(cache_key, json.dumps(result, sort_keys=True), ttl_sec=DEFAULT_LOCK_TTL_SEC)
         return result
 
     def run_call(
