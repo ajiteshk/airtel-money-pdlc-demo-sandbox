@@ -172,3 +172,47 @@ def test_tc_028_06_loan_not_found_or_api_error_graceful_fallback() -> None:
     assert res2.outcome == "FALLBACK"
     assert res2.dtmf_capture != "1"
     assert len(gw_err.callbacks) == 1
+
+
+def test_tc_028_07_ivr_callback_retry_idempotency_and_dlq() -> None:
+    from src.voicebot.pre_disbursal_flow import PreDisbursalOrchestrator
+
+    # Sub-case A: transient 503 twice then 200 OK with identical Idempotency-Key
+    gw_retry = FakePreDisbursalGateway(
+        VALID_LOAN,
+        callback_responses=[
+            RuntimeError("503"),
+            RuntimeError("503"),
+            {"acknowledged": True},
+        ],
+    )
+    dlq_a: list[dict[str, Any]] = []
+    res_a = PreDisbursalOrchestrator(gw_retry, dlq_fn=dlq_a.append).run_call(
+        session_id="sess-pd-7a",
+        application_ref="APP-701",
+        order_id="ORD-701",
+        utterances=["yes"],
+        language="en-IN",
+    )
+    assert res_a.outcome == "ACCEPT"
+    assert len(gw_retry.callbacks) == 3
+    assert all(c["idempotency_key"] == "sess-pd-7a:ivr-callback" for c in gw_retry.callbacks)
+    assert dlq_a == []
+
+    # Sub-case B: permanent 503 exhausts 3 retries (4 total attempts) and publishes to DLQ
+    gw_dlq = FakePreDisbursalGateway(
+        VALID_LOAN,
+        callback_responses=[RuntimeError("503")] * 4,
+    )
+    dlq_b: list[dict[str, Any]] = []
+    PreDisbursalOrchestrator(gw_dlq, dlq_fn=dlq_b.append, max_callback_retries=3).run_call(
+        session_id="sess-pd-7b",
+        application_ref="APP-702",
+        order_id="ORD-702",
+        utterances=["yes"],
+        language="en-IN",
+    )
+    assert len(gw_dlq.callbacks) == 4
+    assert len(dlq_b) == 1
+    assert dlq_b[0]["idempotencyKey"] == "sess-pd-7b:ivr-callback"
+    assert dlq_b[0]["attempts"] == 4

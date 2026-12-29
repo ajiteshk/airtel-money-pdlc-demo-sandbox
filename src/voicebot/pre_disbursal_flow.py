@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Protocol
+from typing import Any, Callable, Protocol
 
 
 CARE_CONTACTS = "1800 3020 or email wecare@airtelmoney.in"
@@ -32,8 +32,41 @@ class PreDisbursalResult:
 class PreDisbursalOrchestrator:
     """Runs the Pre-Disbursal Calling state machine with guaranteed fallback callback."""
 
-    def __init__(self, gateway: PreDisbursalGateway) -> None:
+    def __init__(
+        self,
+        gateway: PreDisbursalGateway,
+        dlq_fn: Callable[[dict[str, Any]], None] | None = None,
+        max_callback_retries: int = 3,
+    ) -> None:
         self._gateway = gateway
+        self._dlq_fn = dlq_fn
+        self._max_callback_retries = max_callback_retries
+
+    def _dispatch_callback_with_retry(
+        self, payload: dict[str, Any], idempotency_key: str, correlation_id: str
+    ) -> bool:
+        total_attempts = self._max_callback_retries + 1
+        for attempt in range(1, total_attempts + 1):
+            try:
+                self._gateway.submit_ivr_callback(
+                    payload=payload,
+                    idempotency_key=idempotency_key,
+                    correlation_id=correlation_id,
+                )
+                return True
+            except Exception:
+                if attempt == total_attempts:
+                    if self._dlq_fn is not None:
+                        self._dlq_fn(
+                            {
+                                "sessionId": correlation_id,
+                                "idempotencyKey": idempotency_key,
+                                "attempts": attempt,
+                                "payload": payload,
+                            }
+                        )
+                    return False
+        return False
 
     def run_call(
         self,
@@ -141,7 +174,7 @@ class PreDisbursalOrchestrator:
                 "Session_ID": session_id,
                 "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
             }
-            self._gateway.submit_ivr_callback(
+            self._dispatch_callback_with_retry(
                 payload=callback_payload,
                 idempotency_key=f"{session_id}:ivr-callback",
                 correlation_id=session_id,
