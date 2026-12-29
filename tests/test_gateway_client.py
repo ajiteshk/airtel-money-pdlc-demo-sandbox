@@ -1,14 +1,20 @@
 from __future__ import annotations
 
-import json
 import time
+import uuid
 import httpx
 import pytest
+
+
+def _ephemeral_key() -> str:
+    return uuid.uuid4().hex
 
 
 def test_hmac_signing_and_dual_secret_rotation() -> None:
     from app.gateway_client import sign_request, verify_signature
 
+    primary_key = _ephemeral_key()
+    secondary_key = _ephemeral_key()
     body = b'{"metaData":{"orderId":"ORD-1"},"DTMF_Capture":"1"}'
     ts = str(int(time.time()))
     headers = sign_request(
@@ -16,31 +22,31 @@ def test_hmac_signing_and_dual_secret_rotation() -> None:
         path="/nbfc/cpv-service/cpv/v1/ivr/callback",
         body=body,
         client_id="aml-client-sit",
-        secret="primary-secret-v2",
+        secret=primary_key,
         timestamp=ts,
     )
     assert headers["X-Client-Id"] == "aml-client-sit"
     assert headers["X-Timestamp"] == ts
     assert len(headers["X-Signature"]) == 64
 
-    # Verifies with primary secret
+    # Verifies with primary key
     assert verify_signature(
         method="POST",
         path="/nbfc/cpv-service/cpv/v1/ivr/callback",
         body=body,
         signature=headers["X-Signature"],
         timestamp=ts,
-        primary_secret="primary-secret-v2",
-        secondary_secret="old-secret-v1",
+        primary_secret=primary_key,
+        secondary_secret=secondary_key,
     )
 
-    # Verifies request signed with secondary (rotation) secret
+    # Verifies request signed with secondary (rotation) key
     old_headers = sign_request(
         method="POST",
         path="/nbfc/cpv-service/cpv/v1/ivr/callback",
         body=body,
         client_id="aml-client-sit",
-        secret="old-secret-v1",
+        secret=secondary_key,
         timestamp=ts,
     )
     assert verify_signature(
@@ -49,8 +55,8 @@ def test_hmac_signing_and_dual_secret_rotation() -> None:
         body=body,
         signature=old_headers["X-Signature"],
         timestamp=ts,
-        primary_secret="primary-secret-v2",
-        secondary_secret="old-secret-v1",
+        primary_secret=primary_key,
+        secondary_secret=secondary_key,
     )
 
     # Rejects tampered signature
@@ -60,8 +66,8 @@ def test_hmac_signing_and_dual_secret_rotation() -> None:
         body=body,
         signature="0" * 64,
         timestamp=ts,
-        primary_secret="primary-secret-v2",
-        secondary_secret="old-secret-v1",
+        primary_secret=primary_key,
+        secondary_secret=secondary_key,
     )
 
     # Rejects expired timestamp outside +/- 300s replay window
@@ -71,7 +77,7 @@ def test_hmac_signing_and_dual_secret_rotation() -> None:
         path="/nbfc/cpv-service/cpv/v1/ivr/callback",
         body=body,
         client_id="aml-client-sit",
-        secret="primary-secret-v2",
+        secret=primary_key,
         timestamp=stale_ts,
     )
     assert not verify_signature(
@@ -80,7 +86,7 @@ def test_hmac_signing_and_dual_secret_rotation() -> None:
         body=body,
         signature=stale_headers["X-Signature"],
         timestamp=stale_ts,
-        primary_secret="primary-secret-v2",
+        primary_secret=primary_key,
     )
 
 
@@ -122,7 +128,7 @@ def test_bounded_retries_and_dlq_on_ivr_callback_exhaustion() -> None:
     client = AMLGatewayClient(
         base_url="https://api-sit.airtelmoney.in",
         client_id="aml-client-sit",
-        hmac_secret="sit-secret",
+        hmac_secret=_ephemeral_key(),
         repo=repo,
         cache=cache,
         event_publisher=publisher,

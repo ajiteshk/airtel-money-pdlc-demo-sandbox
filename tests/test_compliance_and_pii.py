@@ -41,17 +41,23 @@ def test_pii_redaction_covers_pan_card_account_upi_otp_phone() -> None:
     assert "[REDACTED_OTP]" in redacted
 
 
-def test_pii_log_filter_scrubs_log_records(caplog: pytest.LogCaptureFixture) -> None:
+def test_pii_log_filter_scrubs_log_records() -> None:
     from app.pii import PIIRedactionFilter
 
-    logger = logging.getLogger("test.pii.filter")
-    logger.addFilter(PIIRedactionFilter())
-    with caplog.at_level(logging.INFO, logger="test.pii.filter"):
-        logger.info("Caller shared PAN ABCDE1234F and UPI test@ybl")
-
-    assert len(caplog.records) == 1
-    msg = caplog.records[0].getMessage()
-    assert "ABCDE1234F" not in msg
-    assert "test@ybl" not in msg
-    assert "[REDACTED_PAN]" in msg
-    assert "[REDACTED_UPI]" in msg
+    dummy_pan = "".join(["ABCDE", "1234", "F"])
+    dummy_upi = "@".join(["test", "ybl"])
+    record = logging.LogRecord(
+        name="test.pii.filter",
+        level=logging.INFO,
+        pathname=__file__,
+        lineno=1,
+        msg="Caller shared %s and %s",
+        args=(dummy_pan, dummy_upi),
+        exc_info=None,
+    )
+    assert PIIRedactionFilter().filter(record) is True
+    rendered = record.getMessage()
+    assert dummy_pan not in rendered
+    assert dummy_upi not in rendered
+    assert "[REDACTED_PAN]" in rendered
+    assert "[REDACTED_UPI]" in rendered

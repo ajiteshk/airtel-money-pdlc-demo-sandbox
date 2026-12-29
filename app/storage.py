@@ -101,22 +101,18 @@ class CallRepository:
         ended: bool = False,
     ) -> None:
         now = _utc_now_iso()
-        updates = ["updated_at = ?"]
-        params: list[Any] = [now]
-        if gateway_status is not None:
-            updates.append("gateway_status = ?")
-            params.append(gateway_status)
-        if terminal_outcome is not None:
-            updates.append("terminal_outcome = ?")
-            params.append(terminal_outcome)
-        if ended:
-            updates.append("ended_at = ?")
-            params.append(now)
-        params.append(session_id)
+        ended_at = now if ended else None
         with self._lock:
             self._conn.execute(
-                f"UPDATE call_sessions SET {', '.join(updates)} WHERE session_id = ?",
-                tuple(params),
+                """
+                UPDATE call_sessions
+                SET updated_at = ?,
+                    gateway_status = COALESCE(?, gateway_status),
+                    terminal_outcome = COALESCE(?, terminal_outcome),
+                    ended_at = COALESCE(?, ended_at)
+                WHERE session_id = ?
+                """,
+                (now, gateway_status, terminal_outcome, ended_at, session_id),
             )
             self._conn.commit()
 
